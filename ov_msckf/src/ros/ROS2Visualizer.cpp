@@ -192,58 +192,148 @@ void ROS2Visualizer::setup_subscribers(std::shared_ptr<ov_core::YamlParser> pars
   // We need a valid parser
   assert(parser != nullptr);
 
-  // Create imu subscriber (handle legacy ros param info)
+  // Never double-declare a parameter that may already exist from overrides
+  auto declare_if_needed = [this](const std::string &name, const auto &default_value) {
+    if (!_node->has_parameter(name))
+      _node->declare_parameter(name, default_value);
+  };
+
+  // ---- IMU --------------------------------------------------------------------------------
+  // The filter (tracking + update) runs inside this callback, so a deeper queue than the
+  // default SensorDataQoS (5) keeps IMU samples from being overwritten while a frame is processed.
   std::string topic_imu;
-  _node->declare_parameter<std::string>("topic_imu", "/imu0");
+  declare_if_needed("topic_imu", std::string("/imu0"));
   _node->get_parameter("topic_imu", topic_imu);
   parser->parse_external("relative_config_imu", "imu0", "rostopic", topic_imu);
-  sub_imu = _node->create_subscription<sensor_msgs::msg::Imu>(topic_imu, rclcpp::SensorDataQoS(),
-                                                              std::bind(&ROS2Visualizer::callback_inertial, this, std::placeholders::_1));
-  PRINT_INFO("subscribing to IMU: %s\n", topic_imu.c_str());
+  int imu_queue_depth = 100;
+  declare_if_needed("imu_queue_depth", 100);
+  _node->get_parameter("imu_queue_depth", imu_queue_depth);
+  // The IMU stays in the node's DEFAULT callback group (mutually exclusive): IMU messages are
+  // therefore processed strictly in order, one at a time, even under a multi-threaded executor.
+  sub_imu = _node->create_subscription<sensor_msgs::msg::Imu>(
+      topic_imu, rclcpp::SensorDataQoS().keep_last(std::max(1, imu_queue_depth)),
+      std::bind(&ROS2Visualizer::callback_inertial, this, std::placeholders::_1));
+  PRINT_INFO("subscribing to IMU: %s (queue %d)\n", topic_imu.c_str(), imu_queue_depth);
 
-  // Logic for sync stereo subscriber
-  // https://answers.ros.org/question/96346/subscribe-to-two-image_raws-with-one-function/?answer=96491#post-id-96491
-  if (_app->get_params().state_options.num_cameras == 2) {
-    // Read in the topics
+  const int num_cams = _app->get_params().state_options.num_cameras;
+
+  // Opt-in escape hatch for the old behaviour (ApproximateTime pairing of exactly two cameras).
+  // Leave OFF for asynchronous rigs: ApproximateTime consumes each message at most once, so a
+  // 60 Hz + 30 Hz pair would silently discard about half of the faster camera's frames.
+  bool legacy_stereo_sync = false;
+  declare_if_needed("legacy_stereo_sync", false);
+  _node->get_parameter("legacy_stereo_sync", legacy_stereo_sync);
+
+  if (legacy_stereo_sync && num_cams == 2) {
+    // ---- legacy synchronized-stereo path (unchanged from upstream) ----
     std::string cam_topic0, cam_topic1;
-    _node->declare_parameter<std::string>("topic_camera" + std::to_string(0), "/cam" + std::to_string(0) + "/image_raw");
-    _node->get_parameter("topic_camera" + std::to_string(0), cam_topic0);
-    _node->declare_parameter<std::string>("topic_camera" + std::to_string(1), "/cam" + std::to_string(1) + "/image_raw");
-    _node->get_parameter("topic_camera" + std::to_string(1), cam_topic1);
-    parser->parse_external("relative_config_imucam", "cam" + std::to_string(0), "rostopic", cam_topic0);
-    parser->parse_external("relative_config_imucam", "cam" + std::to_string(1), "rostopic", cam_topic1);
-    // Create sync filter (they have unique pointers internally, so we have to use move logic here...)
+    declare_if_needed("topic_camera0", std::string("/cam0/image_raw"));
+    _node->get_parameter("topic_camera0", cam_topic0);
+    declare_if_needed("topic_camera1", std::string("/cam1/image_raw"));
+    _node->get_parameter("topic_camera1", cam_topic1);
+    parser->parse_external("relative_config_imucam", "cam0", "rostopic", cam_topic0);
+    parser->parse_external("relative_config_imucam", "cam1", "rostopic", cam_topic1);
     auto image_sub0 = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image>>(_node, cam_topic0);
     auto image_sub1 = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image>>(_node, cam_topic1);
     auto sync = std::make_shared<message_filters::Synchronizer<sync_pol>>(sync_pol(10), *image_sub0, *image_sub1);
     sync->registerCallback(std::bind(&ROS2Visualizer::callback_stereo, this, std::placeholders::_1, std::placeholders::_2, 0, 1));
-    // sync->registerCallback([](const sensor_msgs::msg::Image::SharedPtr msg0, const sensor_msgs::msg::Image::SharedPtr msg1)
-    // {callback_stereo(msg0, msg1, 0, 1);});
-    // sync->registerCallback(&callback_stereo2); // since the above two alternatives fail to compile for some reason
-    // Append to our vector of subscribers
     sync_cam.push_back(sync);
     sync_subs_cam.push_back(image_sub0);
     sync_subs_cam.push_back(image_sub1);
-    PRINT_INFO("subscribing to cam (stereo): %s\n", cam_topic0.c_str());
-    PRINT_INFO("subscribing to cam (stereo): %s\n", cam_topic1.c_str());
-  } else {
-    // Now we should add any non-stereo callbacks here
-    for (int i = 0; i < _app->get_params().state_options.num_cameras; i++) {
-      // read in the topic
-      std::string cam_topic;
-      _node->declare_parameter<std::string>("topic_camera" + std::to_string(i), "/cam" + std::to_string(i) + "/image_raw");
-      _node->get_parameter("topic_camera" + std::to_string(i), cam_topic);
-      parser->parse_external("relative_config_imucam", "cam" + std::to_string(i), "rostopic", cam_topic);
-      // create subscriber
-      // auto sub = _node->create_subscription<sensor_msgs::msg::Image>(
-      //    cam_topic, rclcpp::SensorDataQoS(), std::bind(&ROS2Visualizer::callback_monocular, this, std::placeholders::_1, i));
-      auto sub = _node->create_subscription<sensor_msgs::msg::Image>(
-          cam_topic, 10, [this, i](const sensor_msgs::msg::Image::SharedPtr msg0) { callback_monocular(msg0, i); });
-      subs_cam.push_back(sub);
-      PRINT_INFO("subscribing to cam (mono): %s\n", cam_topic.c_str());
-    }
+    PRINT_INFO("subscribing to cam (legacy stereo sync): %s\n", cam_topic0.c_str());
+    PRINT_INFO("subscribing to cam (legacy stereo sync): %s\n", cam_topic1.c_str());
+    return;
+  }
+
+  // ---- default: one independent subscription per camera, ANY camera count ------------------
+  for (int i = 0; i < num_cams; i++) {
+    std::string cam_topic;
+    const std::string key = "topic_camera" + std::to_string(i);
+    declare_if_needed(key, "/cam" + std::to_string(i) + "/image_raw");
+    _node->get_parameter(key, cam_topic);
+    parser->parse_external("relative_config_imucam", "cam" + std::to_string(i), "rostopic", cam_topic);
+
+    // Own callback group per camera: under a MultiThreadedExecutor each camera's callbacks run
+    // in order (mutually exclusive within the group) but concurrently with the IMU callback and
+    // with the other cameras.  Under a SingleThreadedExecutor this is harmless.
+    auto group = _node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    cam_cb_groups.push_back(group);
+    rclcpp::SubscriptionOptions sub_opts;
+    sub_opts.callback_group = group;
+
+    // Sensor QoS (best effort, small queue): a late high-rate frame is worthless, and this stays
+    // compatible with both reliable and best-effort camera drivers.
+    auto sub = _node->create_subscription<sensor_msgs::msg::Image>(
+        cam_topic, rclcpp::SensorDataQoS().keep_last(10),
+        [this, i](const sensor_msgs::msg::Image::SharedPtr msg0) { callback_monocular(msg0, i); }, sub_opts);
+    subs_cam.push_back(sub);
+    PRINT_INFO("subscribing to cam%d (independent / async-capable): %s\n", i, cam_topic.c_str());
+  }
+
+  if (num_cams > 1) {
+    PRINT_INFO("camera timing: %s\n", _app->get_params().synchronize_camera_timestamps()
+                                          ? "forced sync (identical stamps are bundled by the buffer)"
+                                          : "asynchronous (per-camera streams, ordered by the buffer)");
   }
 }
+
+// void ROS2Visualizer::setup_subscribers(std::shared_ptr<ov_core::YamlParser> parser) {
+
+//   // We need a valid parser
+//   assert(parser != nullptr);
+
+//   // Create imu subscriber (handle legacy ros param info)
+//   std::string topic_imu;
+//   _node->declare_parameter<std::string>("topic_imu", "/imu0");
+//   _node->get_parameter("topic_imu", topic_imu);
+//   parser->parse_external("relative_config_imu", "imu0", "rostopic", topic_imu);
+//   sub_imu = _node->create_subscription<sensor_msgs::msg::Imu>(topic_imu, rclcpp::SensorDataQoS(),
+//                                                               std::bind(&ROS2Visualizer::callback_inertial, this, std::placeholders::_1));
+//   PRINT_INFO("subscribing to IMU: %s\n", topic_imu.c_str());
+
+//   // Logic for sync stereo subscriber
+//   // https://answers.ros.org/question/96346/subscribe-to-two-image_raws-with-one-function/?answer=96491#post-id-96491
+//   if (_app->get_params().state_options.num_cameras == 2) {
+//     // Read in the topics
+//     std::string cam_topic0, cam_topic1;
+//     _node->declare_parameter<std::string>("topic_camera" + std::to_string(0), "/cam" + std::to_string(0) + "/image_raw");
+//     _node->get_parameter("topic_camera" + std::to_string(0), cam_topic0);
+//     _node->declare_parameter<std::string>("topic_camera" + std::to_string(1), "/cam" + std::to_string(1) + "/image_raw");
+//     _node->get_parameter("topic_camera" + std::to_string(1), cam_topic1);
+//     parser->parse_external("relative_config_imucam", "cam" + std::to_string(0), "rostopic", cam_topic0);
+//     parser->parse_external("relative_config_imucam", "cam" + std::to_string(1), "rostopic", cam_topic1);
+//     // Create sync filter (they have unique pointers internally, so we have to use move logic here...)
+//     auto image_sub0 = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image>>(_node, cam_topic0);
+//     auto image_sub1 = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image>>(_node, cam_topic1);
+//     auto sync = std::make_shared<message_filters::Synchronizer<sync_pol>>(sync_pol(10), *image_sub0, *image_sub1);
+//     sync->registerCallback(std::bind(&ROS2Visualizer::callback_stereo, this, std::placeholders::_1, std::placeholders::_2, 0, 1));
+//     // sync->registerCallback([](const sensor_msgs::msg::Image::SharedPtr msg0, const sensor_msgs::msg::Image::SharedPtr msg1)
+//     // {callback_stereo(msg0, msg1, 0, 1);});
+//     // sync->registerCallback(&callback_stereo2); // since the above two alternatives fail to compile for some reason
+//     // Append to our vector of subscribers
+//     sync_cam.push_back(sync);
+//     sync_subs_cam.push_back(image_sub0);
+//     sync_subs_cam.push_back(image_sub1);
+//     PRINT_INFO("subscribing to cam (stereo): %s\n", cam_topic0.c_str());
+//     PRINT_INFO("subscribing to cam (stereo): %s\n", cam_topic1.c_str());
+//   } else {
+//     // Now we should add any non-stereo callbacks here
+//     for (int i = 0; i < _app->get_params().state_options.num_cameras; i++) {
+//       // read in the topic
+//       std::string cam_topic;
+//       _node->declare_parameter<std::string>("topic_camera" + std::to_string(i), "/cam" + std::to_string(i) + "/image_raw");
+//       _node->get_parameter("topic_camera" + std::to_string(i), cam_topic);
+//       parser->parse_external("relative_config_imucam", "cam" + std::to_string(i), "rostopic", cam_topic);
+//       // create subscriber
+//       // auto sub = _node->create_subscription<sensor_msgs::msg::Image>(
+//       //    cam_topic, rclcpp::SensorDataQoS(), std::bind(&ROS2Visualizer::callback_monocular, this, std::placeholders::_1, i));
+//       auto sub = _node->create_subscription<sensor_msgs::msg::Image>(
+//           cam_topic, 10, [this, i](const sensor_msgs::msg::Image::SharedPtr msg0) { callback_monocular(msg0, i); });
+//       subs_cam.push_back(sub);
+//       PRINT_INFO("subscribing to cam (mono): %s\n", cam_topic.c_str());
+//     }
+//   }
+// }
 
 void ROS2Visualizer::visualize() {
   std::lock_guard<std::recursive_mutex> state_lock(state_mtx);
@@ -381,10 +471,29 @@ void ROS2Visualizer::visualize_odometry(double timestamp) {
 void ROS2Visualizer::visualize_final() {
   std::lock_guard<std::recursive_mutex> state_lock(state_mtx);
 
-  // Final time offset value
+  // Final per-camera time offsets (camera-IMU, seconds)
   if (_app->get_state()->_options.do_calib_camera_timeoffset) {
-    PRINT_INFO(REDPURPLE "camera-imu timeoffset = %.5f\n\n" RESET, _app->get_state()->_calib_dt_CAMtoIMU->value()(0));
+    for (int i = 0; i < _app->get_state()->_options.num_cameras; i++) {
+      PRINT_INFO(REDPURPLE "cam%d-imu timeoffset = %.5f\n" RESET, i, _app->get_state()->cam_imu_dt((size_t)i));
+    }
+    PRINT_INFO("\n");
   }
+
+  // Final rolling-shutter readout times (seconds, full frame; only declared-rolling cameras
+  // carry an estimated readout state)
+  if (_app->get_state()->_options.do_calib_camera_readout) {
+    for (const auto &readout : _app->get_state()->_calib_camera_readout) {
+      if (readout.second == nullptr || readout.second->id() < 0)
+        continue;
+      PRINT_INFO(REDPURPLE "cam%d readout time = %.6f s\n" RESET, (int)readout.first, readout.second->value()(0));
+    }
+    PRINT_INFO("\n");
+  }
+
+  // // Final time offset value
+  // if (_app->get_state()->_options.do_calib_camera_timeoffset) {
+  //   PRINT_INFO(REDPURPLE "camera-imu timeoffset = %.5f\n\n" RESET, _app->get_state()->_calib_dt_CAMtoIMU->value()(0));
+  // }
 
   // Final camera intrinsics
   if (_app->get_state()->_options.do_calib_camera_intrinsics) {
@@ -481,17 +590,27 @@ void ROS2Visualizer::callback_inertial(const sensor_msgs::msg::Imu::SharedPtr ms
 }
 
 void ROS2Visualizer::callback_monocular(const sensor_msgs::msg::Image::SharedPtr msg0, int cam_id0) {
-  std::lock_guard<std::mutex> producer_lock(camera_ingress_mtx);
 
+  const double timestamp = msg0->header.stamp.sec + msg0->header.stamp.nanosec * 1e-9;
 
-  // Check if we should drop this image
-  double timestamp = msg0->header.stamp.sec + msg0->header.stamp.nanosec * 1e-9;
-  double time_delta = 1.0 / _app->get_params().track_frequency;
-  if (camera_last_timestamp.find(cam_id0) != camera_last_timestamp.end() && timestamp < camera_last_timestamp.at(cam_id0) + time_delta) {
-    return;
+  // (1) Per-camera throttle -- short critical section.  Each camera is throttled against ITS OWN
+  // last stamp, so a fast camera never starves a slow one.  The 5% tolerance stops ordinary stamp
+  // jitter from dropping every other frame when track_frequency equals the camera rate.
+  // NOTE: for async rigs set track_frequency >= the fastest camera's fps, otherwise the fast
+  // camera is decimated to track_frequency.
+  {
+    std::lock_guard<std::mutex> lock(camera_ingress_mtx);
+    const double track_hz = _app->get_params().track_frequency;
+    if (track_hz > 0.0) {
+      auto it = camera_last_timestamp.find(cam_id0);
+      if (it != camera_last_timestamp.end() && timestamp < it->second + 0.95 / track_hz) {
+        return;
+      }
+    }
+    camera_last_timestamp[cam_id0] = timestamp;
   }
 
-  // Get the image
+  // (2) Decode + copy OUTSIDE the lock so cameras convert in parallel.
   cv_bridge::CvImageConstPtr cv_ptr;
   try {
     cv_ptr = cv_bridge::toCvShare(msg0, sensor_msgs::image_encodings::MONO8);
@@ -500,23 +619,65 @@ void ROS2Visualizer::callback_monocular(const sensor_msgs::msg::Image::SharedPtr
     return;
   }
 
-  // Create the measurement
+  // The raw header stamp is passed through untouched: the estimator owns the camera-IMU offset
+  // and the rolling-shutter row model, and expects the stamp exactly as the driver produced it
+  // (see rs_convention in the notes below).
   ov_core::CameraData message;
-  message.timestamp = cv_ptr->header.stamp.sec + cv_ptr->header.stamp.nanosec * 1e-9;
+  message.timestamp = timestamp;
   message.sensor_ids.push_back(cam_id0);
   message.images.push_back(cv_ptr->image.clone());
-
-  // Load the mask if we are using it, else it is empty
-  // TODO: in the future we should get this from external pixel segmentation
   if (_app->get_params().use_mask) {
     message.masks.push_back(_app->get_params().masks.at(cam_id0));
   } else {
     message.masks.push_back(cv::Mat::zeros(cv_ptr->image.rows, cv_ptr->image.cols, CV_8UC1));
   }
 
-  camera_last_timestamp[cam_id0] = timestamp;
-  _app->feed_measurement_camera(message);
+  // (3) Hand off.  The lock is kept here for lifetime safety: ~ROS2Visualizer() takes this same
+  // mutex before clearing the processed-callback, so no producer can be mid-push when it runs.
+  // The push itself is wait-free, so this is a very short critical section.
+  {
+    std::lock_guard<std::mutex> lock(camera_ingress_mtx);
+    _app->feed_measurement_camera(message);
+  }
 }
+
+// void ROS2Visualizer::callback_monocular(const sensor_msgs::msg::Image::SharedPtr msg0, int cam_id0) {
+//   std::lock_guard<std::mutex> producer_lock(camera_ingress_mtx);
+
+
+//   // Check if we should drop this image
+//   double timestamp = msg0->header.stamp.sec + msg0->header.stamp.nanosec * 1e-9;
+//   double time_delta = 1.0 / _app->get_params().track_frequency;
+//   if (camera_last_timestamp.find(cam_id0) != camera_last_timestamp.end() && timestamp < camera_last_timestamp.at(cam_id0) + time_delta) {
+//     return;
+//   }
+
+//   // Get the image
+//   cv_bridge::CvImageConstPtr cv_ptr;
+//   try {
+//     cv_ptr = cv_bridge::toCvShare(msg0, sensor_msgs::image_encodings::MONO8);
+//   } catch (cv_bridge::Exception &e) {
+//     PRINT_ERROR("cv_bridge exception: %s", e.what());
+//     return;
+//   }
+
+//   // Create the measurement
+//   ov_core::CameraData message;
+//   message.timestamp = cv_ptr->header.stamp.sec + cv_ptr->header.stamp.nanosec * 1e-9;
+//   message.sensor_ids.push_back(cam_id0);
+//   message.images.push_back(cv_ptr->image.clone());
+
+//   // Load the mask if we are using it, else it is empty
+//   // TODO: in the future we should get this from external pixel segmentation
+//   if (_app->get_params().use_mask) {
+//     message.masks.push_back(_app->get_params().masks.at(cam_id0));
+//   } else {
+//     message.masks.push_back(cv::Mat::zeros(cv_ptr->image.rows, cv_ptr->image.cols, CV_8UC1));
+//   }
+
+//   camera_last_timestamp[cam_id0] = timestamp;
+//   _app->feed_measurement_camera(message);
+// }
 
 void ROS2Visualizer::callback_stereo(const sensor_msgs::msg::Image::ConstSharedPtr msg0, const sensor_msgs::msg::Image::ConstSharedPtr msg1,
                                      int cam_id0, int cam_id1) {

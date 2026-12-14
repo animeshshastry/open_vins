@@ -101,7 +101,7 @@ filepath_gt: "/tmp/ov_groundtruth.txt"
 # our front-end feature tracking parameters
 # we have a KLT and descriptor based (KLT is better implemented...)
 use_klt: true
-use_gpu: true
+use_gpu: false
 num_pts: 50
 fast_threshold: 15
 grid_x: 5

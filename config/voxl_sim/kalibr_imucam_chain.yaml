@@ -12,7 +12,7 @@ cam0:
   distortion_model: equidistant
   intrinsics: [4.5271432460722764e+02, 4.5295394971968881e+02, 6.4759704420852563e+02, 3.9462095013980564e+02]
   resolution: [1280, 800]
-  rostopic: /t265/fisheye1/image_raw #THIS IS NOT A ROSTOPIC, THIS IS A MPA PIPE
+  rostopic: /t265/fisheye1/image_raw
   timeshift_cam_imu: 0.006757093673958747
 
 cam1:
@@ -26,5 +26,5 @@ cam1:
   distortion_model: equidistant
   intrinsics: [4.5110851816823953e+02, 4.5158005954429137e+02, 6.6941532507190573e+02, 3.8785323058546339e+02]
   resolution: [1280, 800]
-  rostopic: /t265/fisheye2/image_raw #THIS IS NOT A ROSTOPIC, THIS IS A MPA PIPE
+  rostopic: /t265/fisheye2/image_raw
   timeshift_cam_imu: 0.006821997347673128
