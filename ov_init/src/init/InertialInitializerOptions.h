@@ -129,6 +129,10 @@ struct InertialInitializerOptions {
   /// Initial IMU accelerometer bias values for dynamic initialization (will be optimized)
   Eigen::Vector3d init_dyn_bias_a = Eigen::Vector3d::Zero();
 
+  /// Direction of the accelerometer mounting
+  /// 1.0 for +z, -1.0 for -z
+  double init_static_accel_dir = -1.0;
+
   /// Maximum allowed angle (degrees) between measured gravity and expected direction for initialization
   /// This prevents initialization when the platform is upside down or severely tilted
   double init_gravity_max_angle = 45.0;
@@ -208,6 +212,7 @@ struct InertialInitializerOptions {
       parser->parse_config("init_imu_thresh", init_imu_thresh);
       parser->parse_config("init_max_disparity", init_max_disparity);
       parser->parse_config("init_max_features", init_max_features);
+      parser->parse_config("init_static_accel_dir", init_static_accel_dir);
       parser->parse_config("init_dyn_use", init_dyn_use);
       parser->parse_config("init_dyn_mle_opt_calib", init_dyn_mle_opt_calib);
       parser->parse_config("init_dyn_mle_max_iter", init_dyn_mle_max_iter);
@@ -267,6 +272,7 @@ struct InertialInitializerOptions {
       PRINT_ERROR(RED "  init_dyn_use = %d\n" RESET, init_dyn_use);
       std::exit(EXIT_FAILURE);
     }
+    PRINT_DEBUG("  - init_static_accel_dir: %.2f\n", init_static_accel_dir);
     PRINT_DEBUG("  - init_dyn_use: %d\n", init_dyn_use);
     PRINT_DEBUG("  - init_dyn_mle_opt_calib: %d\n", init_dyn_mle_opt_calib);
     PRINT_DEBUG("  - init_dyn_mle_max_iter: %d\n", init_dyn_mle_max_iter);

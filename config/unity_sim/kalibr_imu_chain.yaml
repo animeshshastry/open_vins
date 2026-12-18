@@ -1,0 +1,53 @@
+%YAML:1.0
+
+imu0:
+  T_i_b:
+    - [1.0, 0.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0, 0.0]
+    - [0.0, 0.0, 1.0, 0.0]
+    - [0.0, 0.0, 0.0, 1.0]
+  # Values from allan plots of ~20hour dataset
+  # Inflated values (to account for unmodelled effects)
+  #  - white noise multiplied by 5
+  #  - bias random walk multiplied by 10
+  accelerometer_noise_density: 0.023136207780007564 #a 0.0038947538150776763 -->.Conf
+  accelerometer_random_walk: 0.0023820141447201062 #ab 5.538346201712153e-05 -->.Conf
+  gyroscope_noise_density: 9.713209226853757e-04 #w 0.00013990944749616306 -->.Conf
+  gyroscope_random_walk: 6.866492640738187e-04 #wb 4.1189724174615527e-07 -->.Conf
+  rostopic: /quadrotor1/imu/data
+  time_offset: 0.0
+  update_rate: 100.0 # Hz ODR CLOCK FROM IMU HAS SOME OFFSET --> CORRECT IN IMU BATCH PROCESS -> NOT USED IF USING RK45
+  # three different modes supported:
+  # "calibrated" (same as "kalibr"), "kalibr", "rpng"
+  model: "kalibr"
+  # how to get from Kalibr imu.yaml result file:
+  #   - Tw is imu0:gyroscopes:M:
+  #   - R_IMUtoGYRO: is imu0:gyroscopes:C_gyro_i:
+  #   - Ta is imu0:accelerometers:M:
+  #   - R_IMUtoACC not used by Kalibr
+  #   - Tg is imu0:gyroscopes:A:
+
+
+  Tw:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  R_IMUtoGYRO:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  Ta:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  R_IMUtoACC:
+    - [ 1.0, 0.0, 0.0 ]
+    - [ 0.0, 1.0, 0.0 ]
+    - [ 0.0, 0.0, 1.0 ]
+  Tg:
+    - [ 0.0, 0.0, 0.0 ]
+    - [ 0.0, 0.0, 0.0 ]
+    - [ 0.0, 0.0, 0.0 ]
+
+
+

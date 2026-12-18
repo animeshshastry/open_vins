@@ -226,6 +226,10 @@ protected:
   // Files and if we should save total state
   bool save_total_state = false;
   std::ofstream of_state_est, of_state_std, of_state_gt;
+
+  // Our odometry frame id
+  std::string odom_frame_id = "global";
+  std::string imu_frame_id = "imu";
 };
 
 } // namespace ov_msckf

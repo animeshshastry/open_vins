@@ -176,7 +176,7 @@ bool StaticInitializer::initialize(double &timestamp, Eigen::MatrixXd &covarianc
   double static_grav_max_angle =
       (params.init_static_gravity_max_angle >= 0.0) ? params.init_static_gravity_max_angle : params.init_gravity_max_angle;
   Eigen::Vector3d a_corrected = a_avg_2to1;
-  Eigen::Vector3d expected_gravity_dir(0, 0, -1);
+  Eigen::Vector3d expected_gravity_dir(0, 0, params.init_static_accel_dir);
   if (!identity_accel) {
     a_corrected = A * a_avg_2to1;
     expected_gravity_dir = (A * expected_gravity_dir).eval();

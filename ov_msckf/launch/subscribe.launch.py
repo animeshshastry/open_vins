@@ -17,7 +17,7 @@ launch_args = [
     ),
     DeclareLaunchArgument(
         name="config",
-        default_value="voxl_sim",
+        default_value="unity_sim",
         description="euroc_mav, tum_vi, rpng_aruco...",
     ),
     DeclareLaunchArgument(
